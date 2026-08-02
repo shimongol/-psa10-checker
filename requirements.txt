@@ -1,5 +1,4 @@
 streamlit
-playwright
 opencv-python-headless
 easyocr
 numpy
