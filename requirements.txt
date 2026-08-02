@@ -1,7 +1,9 @@
 streamlit
+playwright
 opencv-python-headless
 easyocr
 numpy
 requests
 pillow
 pandas
+beautifulsoup4
