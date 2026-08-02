@@ -1,3 +1,18 @@
+import os
+import subprocess
+import sys
+
+# ==========================================
+# 0. Playwrightブラウザの自動セットアップ
+# ==========================================
+try:
+    from playwright.async_api import async_playwright
+except ImportError:
+    # パッケージがない場合は自動でインストールを実施
+    subprocess.run([sys.executable, "-m", "pip", "install", "playwright"])
+    subprocess.run([sys.executable, "-m", "playwright", "install", "chromium"])
+    from playwright.async_api import async_playwright
+
 import streamlit as st
 import cv2
 import numpy as np
@@ -9,7 +24,6 @@ import re
 import urllib.parse
 import time
 import asyncio
-from playwright.async_api import async_playwright
 
 # ページ基本設定
 st.set_page_config(page_title="PSA10 画像解析・強力抽出ツール", layout="wide")
@@ -52,18 +66,29 @@ def load_ocr():
 reader = load_ocr()
 
 # ==========================================
-# 3. Playwrightによるメルカリデータ取得（ブロック回避）
+# 3. Playwrightによるメルカリデータ取得
 # ==========================================
 async def fetch_mercari_with_playwright(keyword):
-    """本物のブラウザを裏で起動してメルカリのHTMLを完全取得"""
     encoded_kw = urllib.parse.quote(keyword)
     url = f"https://jp.mercari.com/search?keyword={encoded_kw}&status=on_sale"
     
     extracted_items = []
     
     async with async_playwright() as p:
-        # 人間のブラウザに見せかける設定（User-Agentとヘッドレスモード）
-        browser = await p.chromium.launch(headless=True)
+        # ブラウザ起動コマンド（環境に応じて全自動でインストールを試行）
+        try:
+            browser = await p.chromium.launch(
+                headless=True,
+                args=["--no-sandbox", "--disable-setuid-sandbox"]
+            )
+        except Exception:
+            # ブラウザが未アクセスの場合はその場でインストール実行
+            subprocess.run([sys.executable, "-m", "playwright", "install", "chromium"])
+            browser = await p.chromium.launch(
+                headless=True,
+                args=["--no-sandbox", "--disable-setuid-sandbox"]
+            )
+
         context = await browser.new_context(
             user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
             viewport={'width': 1280, 'height': 800}
@@ -71,13 +96,10 @@ async def fetch_mercari_with_playwright(keyword):
         page = await context.new_page()
         
         try:
-            # メルカリを開く
-            await page.goto(url, wait_until="domcontentloaded", timeout=20000)
-            # 画像描画のため少しスクロール
+            await page.goto(url, wait_until="domcontentloaded", timeout=25000)
             await page.evaluate("window.scrollBy(0, 500)")
             await asyncio.sleep(2)
             
-            # HTML構造を取得
             content = await page.content()
             soup = BeautifulSoup(content, "html.parser")
             
@@ -100,7 +122,7 @@ async def fetch_mercari_with_playwright(keyword):
                         "url": href
                     })
         except Exception as e:
-            st.error(f"Playwrightでのアクセス中にエラー: {e}")
+            st.error(f"データ取得中にエラーが発生しました: {e}")
         finally:
             await browser.close()
             
@@ -216,11 +238,10 @@ if st.button(f"🚀 ブラウザ起動・${min_ebay_usd}以上の20銘柄抽出"
     
     status_text.text("1/6: バックグラウンドでChromiumブラウザを起動し、メルカリを読み込み中...")
     
-    # asyncioでPlaywrightを実行
     extracted_candidates = asyncio.run(fetch_mercari_with_playwright(search_keyword))
     
     if not extracted_candidates:
-        st.error("メルカリからのデータ取得に失敗しました。Playwrightのブラウザ設定を確認してください。")
+        st.error("メルカリからのデータ取得に失敗しました。時間をおいて再試行するか、検索ワードを変更してください。")
     else:
         status_text.text(f"2/6: {len(extracted_candidates)} 件の候補データを検知。画像ダウンロード＆解析中...")
         
