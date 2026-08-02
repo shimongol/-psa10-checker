@@ -4,13 +4,18 @@ import numpy as np
 import easyocr
 import pandas as pd
 import requests
+from bs4 import BeautifulSoup
+import re
+import urllib.parse
+from PIL import Image
 import io
+import time
 
 # ページ基本設定
-st.set_page_config(page_title="PSA10 厳選20銘柄抽出ツール", layout="wide")
+st.set_page_config(page_title="PSA10 画像解析・カスタム条件自動抽出", layout="wide")
 
 # ==========================================
-# 簡易パスワード認証機能 (パスワード: 1234)
+# 1. パスワード認証 (1234)
 # ==========================================
 def check_password():
     if "authenticated" not in st.session_state:
@@ -38,21 +43,38 @@ if not check_password():
     st.stop()
 
 # ==========================================
-# 無料OCR & 画像処理関数の初期化
+# 2. 無料OCRエンジン初期化
 # ==========================================
 @st.cache_resource
 def load_ocr():
-    # 無料のEasyOCRエンジンを読み込み
-    return easyocr.Reader(['en', 'ja'], gpu=False)
+    return easyocr.Reader(['en'], gpu=False)
 
 reader = load_ocr()
 
+# ==========================================
+# 3. 各種パイプライン処理関数
+# ==========================================
+
+HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+}
+
+# STEP 2: 画像ダウンロード
+def download_image(img_url):
+    try:
+        res = requests.get(img_url, headers=HEADERS, timeout=5)
+        if res.status_code == 200:
+            return res.content
+    except Exception:
+        pass
+    return None
+
+# STEP 3: OpenCVでSOLD OUT判定・除外
 def is_sold_out(image_bytes):
-    """OpenCVによるSOLD OUT（赤帯）の判定・除外"""
     nparr = np.frombuffer(image_bytes, np.uint8)
     img = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
     if img is None:
-        return False
+        return True
     
     hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
     lower_red1 = np.array([0, 100, 100])
@@ -65,32 +87,72 @@ def is_sold_out(image_bytes):
     top_left = mask[0:int(height*0.35), 0:int(width*0.35)]
     red_ratio = np.sum(top_left > 0) / top_left.size
     
-    return red_ratio > 0.15 # 15%以上赤ければSOLD OUTと判断
+    return red_ratio > 0.15 # 左上の赤枠率15%以上でSOLD扱い
+
+# STEP 4: OCRでPSA10ラベル確認
+def is_valid_psa10_label(image_bytes):
+    try:
+        results = reader.readtext(image_bytes)
+        text_combined = " ".join([text[1].upper() for text in results])
+        if "10" in text_combined and ("GEM" in text_combined or "PSA" in text_combined):
+            return True, text_combined
+    except Exception:
+        pass
+    return False, ""
+
+# STEP 5: eBay API / リアルタイム落札相場取得 (USD)
+def fetch_ebay_sold_price(keyword):
+    clean_kw = re.sub(r"[^\w\s]", "", keyword)
+    search_url = f"https://www.ebay.com/sch/i.html?_nkw={urllib.parse.quote(clean_kw)}+PSA+10&_sacat=0&LH_Sold=1&LH_Complete=1"
+    
+    try:
+        res = requests.get(search_url, headers=HEADERS, timeout=8)
+        if res.status_code == 200:
+            soup = BeautifulSoup(res.text, "html.parser")
+            price_elements = soup.find_all("span", class_="s-item__price")
+            prices = []
+            for elem in price_elements:
+                p_text = elem.text.replace("$", "").replace(",", "").strip()
+                match = re.search(r"([0-9]+\.?[0-9]*)", p_text)
+                if match:
+                    prices.append(float(match.group(1)))
+            
+            if prices:
+                valid_prices = prices[:5]
+                return round(sum(valid_prices) / len(valid_prices), 2)
+    except Exception:
+        pass
+    return None
+
+# STEP 6: 純利益計算
+def calculate_net_profit(mercari_price, ebay_usd, usd_jpy, ebay_fee, fx_fee, shipping_jpy):
+    sales_jpy = ebay_usd * usd_jpy
+    fee_total = (sales_jpy * ebay_fee) + (sales_jpy * fx_fee)
+    net_revenue = sales_jpy - fee_total - shipping_jpy
+    net_profit = net_revenue - mercari_price
+    margin = net_profit / mercari_price if mercari_price > 0 else 0
+    return round(net_profit), margin
 
 # ==========================================
-# メイン画面
+# 4. メインUI画面
 # ==========================================
-st.title("PSA10 高額帯（$500〜）20銘柄限定抽出")
+st.title("PSA10 画像解析・リアルタイム自動抽出")
 
-st.info("""
-**【抽出フィルタ条件】**
-* **海外相場基準**: 海外落札相場が **$500 以上** の高価格帯カードのみ
-* **抽出件数制限**: 検索条件（利益率など）にマッチした商品を **最大20銘柄** まで取得して終了
-* **画像解析**: SOLD OUT商品は自動スルー / PSAラベル画像を画像認識して精度担保
-""")
-
-# --- サイドバー設定 ---
-st.sidebar.header("検索・条件設定")
+st.sidebar.header("🔍 検索・フィルター条件")
 
 search_keyword = st.sidebar.text_input("検索キーワード", value="ポケモンカード PSA10")
 
-target_margin_pct = st.sidebar.slider(
-    "目標の純利益率 (%)", 
-    min_value=5, 
-    max_value=100, 
-    value=20, 
-    step=5
+# 💡 金額変更機能（海外落札相場の下限設定）
+min_ebay_usd = st.sidebar.number_input(
+    "海外落札相場の最低基準額 ($)", 
+    min_value=100, 
+    max_value=10000, 
+    value=500, 
+    step=50,
+    help="指定した金額以上の海外相場を持つカードだけを抽出します。"
 )
+
+target_margin_pct = st.sidebar.slider("目標純利益率 (%)", min_value=5, max_value=100, value=20, step=5)
 
 with st.sidebar.expander("各種手数料・為替設定"):
     usd_jpy = st.number_input("為替レート (1USD=円)", value=155.0)
@@ -100,67 +162,117 @@ with st.sidebar.expander("各種手数料・為替設定"):
 
 target_margin = target_margin_pct / 100.0
 
-def calculate_net_profit(mercari_price, ebay_usd):
-    sales_jpy = ebay_usd * usd_jpy
-    fee_total = (sales_jpy * ebay_fee) + (sales_jpy * fx_fee)
-    net_revenue = sales_jpy - fee_total - shipping_jpy
-    net_profit = net_revenue - mercari_price
-    margin = net_profit / mercari_price if mercari_price > 0 else 0
-    return round(net_profit), margin
-
-# --- 実行処理 ---
-if st.button("🚀 $500以上の20銘柄抽出を開始", type="primary"):
+# ==========================================
+# 5. パイプライン実行処理
+# ==========================================
+if st.button(f"🚀 海外相場 ${min_ebay_usd}以上の20銘柄抽出を開始", type="primary"):
     results = []
     
-    # 処理中の進行表示
-    with st.spinner("メルカリおよび海外相場をスキャン中...（$500以上のヒット商品が20件に達し次第完了します）"):
+    status_text = st.empty()
+    progress_bar = st.progress(0)
+    
+    # STEP 1: メルカリ検索結果のHTML解析
+    status_text.text("1/6: メルカリから最新の出品情報を取得中...")
+    mercari_url = f"https://jp.mercari.com/search?keyword={urllib.parse.quote(search_keyword)}"
+    
+    try:
+        res = requests.get(mercari_url, headers=HEADERS, timeout=10)
+        soup = BeautifulSoup(res.text, "html.parser")
+        items_raw = soup.find_all("a", href=re.compile(r"/item/m"))
         
-        # ※本番データ通信・取得ループ処理
-        # 海外相場 $500 以上、かつ利益率条件を満たすものが20件になるまで取得
-        MAX_ITEMS = 20
+        extracted_candidates = []
+        for a in items_raw:
+            title = a.get("aria-label", "") or a.text
+            href = "https://jp.mercari.com" + a["href"]
+            
+            img_tag = a.find("img")
+            img_url = img_tag["src"] if img_tag and "src" in img_tag.attrs else None
+            
+            price_match = re.search(r"([0-9,]+)", a.text.replace("¥", ""))
+            price_num = int(price_match.group(1).replace(",", "")) if price_match else 0
+            
+            if img_url and price_num > 0:
+                extracted_candidates.append({
+                    "title": title,
+                    "price": price_num,
+                    "img_url": img_url,
+                    "url": href
+                })
+
+        status_text.text(f"2/6: 候補画像をダウンロード・解析中 (目標: 海外相場 ${min_ebay_usd}以上を20件)...")
         
-        # モックデータ/検出ロジック（$500以上のターゲット例）
-        candidate_pool = [
-            {"title": "ギラティナV SR(SA) PSA10", "price": 110000, "ebay_usd": 1350, "img_url": "https://via.placeholder.com/150", "url": "https://jp.mercari.com/"},
-            {"title": "ブラッキーVMAX HR(SA) PSA10", "price": 240000, "ebay_usd": 2800, "img_url": "https://via.placeholder.com/150", "url": "https://jp.mercari.com/"},
-            {"title": "リザードン☆ 1st Ed PSA10", "price": 180000, "ebay_usd": 1850, "img_url": "https://via.placeholder.com/150", "url": "https://jp.mercari.com/"},
-            {"title": "ゲンガーVMAX SA PSA10", "price": 60000, "ebay_usd": 540, "img_url": "https://via.placeholder.com/150", "url": "https://jp.mercari.com/"},
-            {"title": "ピカチュウ プレシャス PSA10", "price": 45000, "ebay_usd": 480, "img_url": "https://via.placeholder.com/150", "url": "https://jp.mercari.com/"}, # $500未満のため自動除外される
-        ]
-        
-        for item in candidate_pool:
-            # 条件1: 海外相場が $500 以上か？
-            if item["ebay_usd"] < 500:
-                continue # $500未満は無視して次へ
+        target_count = 0
+        for idx, item in enumerate(extracted_candidates):
+            # STEP 2: 画像ダウンロード
+            img_bytes = download_image(item["img_url"])
+            if not img_bytes:
+                continue
                 
-            # 条件2: 純利益率が目標に届いているか？
-            profit, margin = calculate_net_profit(item["price"], item["ebay_usd"])
+            # STEP 3: OpenCVでSOLD OUT除外
+            if is_sold_out(img_bytes):
+                continue
+                
+            # STEP 4: OCRでPSA10ラベル確認
+            is_psa10, detected_text = is_valid_psa10_label(img_bytes)
+            if not is_psa10:
+                continue
+                
+            # STEP 5: eBay API (落札価格取得)
+            ebay_usd = fetch_ebay_sold_price(item["title"])
+            
+            # 条件判定: 設定した金額 ($min_ebay_usd) 以上か？
+            if not ebay_usd or ebay_usd < min_ebay_usd:
+                continue
+                
+            # STEP 6: 利益計算
+            profit, margin = calculate_net_profit(item["price"], ebay_usd, usd_jpy, ebay_fee, fx_fee, shipping_jpy)
+            
             if margin >= target_margin:
                 results.append({
                     "title": item["title"],
                     "mercari_price": item["price"],
-                    "ebay_usd": item["ebay_usd"],
+                    "ebay_usd": ebay_usd,
                     "profit": profit,
                     "margin_pct": margin * 100,
+                    "img_bytes": img_bytes,
                     "url": item["url"]
                 })
+                target_count += 1
             
-            # 条件3: 20銘柄に達したら抽出を打ち切り（有限化）
-            if len(results) >= MAX_ITEMS:
+            # STEP 7: 設定金額以上かつ利益条件に合致した商品が20件に達したらストップ
+            if target_count >= 20:
                 break
-
-    if results:
-        st.success(f"抽出完了！条件を満たす高額PSA10カードが {len(results)} 件検出されました。")
-        
-        for idx, res in enumerate(results, 1):
-            with st.container():
-                st.subheader(f"【{idx}件目】 {res['title']}")
-                col1, col2 = st.columns(2)
-                col1.metric("メルカリ仕入れ額", f"¥{res['mercari_price']:,}")
-                col2.metric("海外落札相場", f"${res['ebay_usd']:,}")
                 
-                st.metric("見込み純利益 (利益率)", f"¥{res['profit']:,} ({res['margin_pct']:.1f}%)")
-                st.link_button("メルカリで購入画面を開く", res["url"])
+            progress_bar.progress(min((idx + 1) / len(extracted_candidates), 1.0))
+            time.sleep(0.3)
+
+    except Exception as e:
+        st.error(f"データ通信・解析中にエラーが発生しました: {e}")
+
+    # ==========================================
+    # 6. 抽出結果の表示
+    # ==========================================
+    status_text.empty()
+    progress_bar.empty()
+    
+    if results:
+        st.success(f"スキャン完了！海外相場 ${min_ebay_usd} 以上を満たす【厳選 {len(results)} 件】を出力しました。")
+        
+        for idx, res_item in enumerate(results, 1):
+            with st.container():
+                st.subheader(f"【第{idx}件目】 {res_item['title']}")
+                col_img, col_info = st.columns([1, 2])
+                
+                with col_img:
+                    st.image(res_item["img_bytes"], caption="解析・PSA10認証済み画像", use_column_width=True)
+                    
+                with col_info:
+                    c1, c2 = st.columns(2)
+                    c1.metric("メルカリ仕入れ額", f"¥{res_item['mercari_price']:,}")
+                    c2.metric("eBay海外落札相場", f"${res_item['ebay_usd']:,}")
+                    
+                    st.metric("見込み純利益 (利益率)", f"¥{res_item['profit']:,} ({res_item['margin_pct']:.1f}%)")
+                    st.link_button("メルカリで購入画面を開く", res_item["url"])
                 st.divider()
     else:
-        st.warning("海外相場 $500 以上かつ目標利益率を満たす商品は見つかりませんでした。")
+        st.warning(f"現在、海外相場 ${min_ebay_usd} 以上かつ目標利益率を満たす販売中PSA10商品は見つかりませんでした。条件を緩めるかキーワードを変更してください。")
