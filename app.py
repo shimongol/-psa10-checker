@@ -2,15 +2,50 @@ import streamlit as st
 import pandas as pd
 
 # ページ基本設定
-st.set_page_config(page_title="PSA10 せどり抽出", layout="wide")
+st.set_page_config(page_title="PSA10 せどり抽出ツール", layout="wide")
 
+# ==========================================
+# 簡易パスワード認証機能
+# ==========================================
+def check_password():
+    """パスワードが正しいかチェックする関数"""
+    if "authenticated" not in st.session_state:
+        st.session_state.authenticated = False
+
+    # 既に認証済みの場合はTrueを返す
+    if st.session_state.authenticated:
+        return True
+
+    # 画面中央にパスワード入力フォームを表示
+    st.title("🔒 ログイン")
+    st.caption("仲間内限定ツールです。パスワードを入力してください。")
+    
+    user_password = st.text_input("パスワード", type="password")
+    
+    if st.button("ログイン"):
+        if user_password == "1234":
+            st.session_state.authenticated = True
+            st.success("認証に成功しました！")
+            st.rerun()  # 画面を更新してメインツールを表示
+        else:
+            st.error("パスワードが違います。")
+            
+    return False
+
+# パスワードチェックが成功していない場合は、ここで処理をストップ
+if not check_password():
+    st.stop()
+
+# ==========================================
+# メインツール画面（パスワード成功後に表示）
+# ==========================================
 st.title("PSA10 利益率抽出ツール")
 st.caption("メルカリ仕入れ ⇔ 海外市場（eBay等）の純利益率計算")
 
 # --- サイドバー・条件設定 ---
 st.sidebar.header("設定パラメータ")
 
-# 利益率スライダー（スマホ操作用）
+# 利益率スライダー
 target_margin_pct = st.sidebar.slider(
     "目標の純利益率 (%)", 
     min_value=5, 
@@ -19,7 +54,7 @@ target_margin_pct = st.sidebar.slider(
     step=5
 )
 
-# 各種コスト設定（折りたたみ）
+# 各種コスト設定
 with st.sidebar.expander("各種手数料・為替設定"):
     usd_jpy = st.number_input("為替レート (1USD=円)", value=155.0)
     ebay_fee = st.number_input("eBay手数料 (%)", value=13.5) / 100
@@ -68,7 +103,7 @@ if st.button("🔄 リアルタイム抽出を実行", type="primary"):
         df = pd.DataFrame(results)
         
         # スマホ用カード型表示
-        for _, row in df.iterrows():
+        for _, row in df.iterrows():ら
             with st.container():
                 st.subheader(row["カード名"])
                 col1, col2 = st.columns(2)
@@ -77,4 +112,4 @@ if st.button("🔄 リアルタイム抽出を実行", type="primary"):
                 st.link_button("メルカリで購入画面を開く", row["リンク"])
                 st.divider()
     else:
-        st.warning(f"純利益率 {target_margin_pct}% 以上の商品は見つかりませんでした。設定を下げるか再実行してください。")
+        st.warning(f"純利益率 {target_margin_pct}% 以上の商品は見つかりませんでした。")
