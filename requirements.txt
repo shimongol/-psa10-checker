@@ -1,4 +1,6 @@
 streamlit
-pandas
+opencv-python-headless
+easyocr
+numpy
 requests
-beautifulsoup4
+pillow
