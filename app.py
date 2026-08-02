@@ -12,11 +12,9 @@ def check_password():
     if "authenticated" not in st.session_state:
         st.session_state.authenticated = False
 
-    # 既に認証済みの場合はTrueを返す
     if st.session_state.authenticated:
         return True
 
-    # 画面中央にパスワード入力フォームを表示
     st.title("🔒 ログイン")
     st.caption("仲間内限定ツールです。パスワードを入力してください。")
     
@@ -26,13 +24,12 @@ def check_password():
         if user_password == "1234":
             st.session_state.authenticated = True
             st.success("認証に成功しました！")
-            st.rerun()  # 画面を更新してメインツールを表示
+            st.rerun()
         else:
             st.error("パスワードが違います。")
             
     return False
 
-# パスワードチェックが成功していない場合は、ここで処理をストップ
 if not check_password():
     st.stop()
 
@@ -40,7 +37,14 @@ if not check_password():
 # メインツール画面（パスワード成功後に表示）
 # ==========================================
 st.title("PSA10 利益率抽出ツール")
-st.caption("メルカリ仕入れ ⇔ 海外市場（eBay等）の純利益率計算")
+
+# 🔍 差額・比較定義の明確な注記
+st.info("""
+**【価格差（利益）の定義】**
+* **比較元（仕入れ）**: メルカリでの **PSA10 現状最低出品価格**
+* **比較先（売却）**: eBay等の海外主要市場における **PSA10 直近落札平均価格**
+* **利益の計算**: (海外売上 × 為替) − (eBay手数料 + 為替手数料 + 国際送料) − (メルカリ仕入れ値)
+""")
 
 # --- サイドバー・条件設定 ---
 st.sidebar.header("設定パラメータ")
@@ -76,13 +80,43 @@ def calculate_net_profit(mercari_price, ebay_usd):
 if st.button("🔄 リアルタイム抽出を実行", type="primary"):
     st.info(f"純利益率 **{target_margin_pct}%** 以上の商品を検索中...")
 
-    # ※本番稼働時はここが自動取得データに差し替わります
+    # ※細かなカード識別（型番・レアリティ等）を含めたサンプルデータ
     sample_data = [
-        {"name": "ギラティナV PSA10", "mercari": 110000, "ebay_usd": 1350, "url": "https://jp.mercari.com/"},
-        {"name": "リザードン☆ PSA10", "mercari": 180000, "ebay_usd": 1850, "url": "https://jp.mercari.com/"},
-        {"name": "ゲンガーVMAX PSA10", "mercari": 60000, "ebay_usd": 540, "url": "https://jp.mercari.com/"},
-        {"name": "ピカチュウ プロモ PSA10", "mercari": 45000, "ebay_usd": 480, "url": "https://jp.mercari.com/"},
-        {"name": "ブラッキーVMAX PSA10", "mercari": 240000, "ebay_usd": 2800, "url": "https://jp.mercari.com/"},
+        {
+            "name": "ギラティナV", 
+            "details": "ロストアビス / SR(SA) [S11 111/100]", 
+            "mercari": 110000, 
+            "ebay_usd": 1350, 
+            "url": "https://jp.mercari.com/"
+        },
+        {
+            "name": "リザードン☆ (1st Ed)", 
+            "details": "さいはての攻防 / 1st Edition [052/068]", 
+            "mercari": 180000, 
+            "ebay_usd": 1850, 
+            "url": "https://jp.mercari.com/"
+        },
+        {
+            "name": "ゲンガーVMAX", 
+            "details": "ハイクラスデッキ インテレオン/ゲンガー / SA [020/019]", 
+            "mercari": 60000, 
+            "ebay_usd": 540, 
+            "url": "https://jp.mercari.com/"
+        },
+        {
+            "name": "ピカチュウ (プレシャスコレクターボックス)", 
+            "details": "PROMO [323/S-P]", 
+            "mercari": 45000, 
+            "ebay_usd": 480, 
+            "url": "https://jp.mercari.com/"
+        },
+        {
+            "name": "ブラッキーVMAX", 
+            "details": "イーブイヒーローズ / HR(SA) [095/069]", 
+            "mercari": 240000, 
+            "ebay_usd": 2800, 
+            "url": "https://jp.mercari.com/"
+        },
     ]
 
     results = []
@@ -91,8 +125,9 @@ if st.button("🔄 リアルタイム抽出を実行", type="primary"):
         if margin >= target_margin:
             results.append({
                 "カード名": item["name"],
-                "仕入れ値": f"¥{item['mercari']:,}",
-                "海外想定売値": f"${item['ebay_usd']:,}",
+                "詳細情報": item["details"],
+                "メルカリ出品額 (仕入れ)": f"¥{item['mercari']:,}",
+                "海外直近落札相場": f"${item['ebay_usd']:,}",
                 "見込み純利益": f"¥{profit:,}",
                 "純利益率": f"{margin * 100:.1f}%",
                 "リンク": item["url"]
@@ -106,9 +141,14 @@ if st.button("🔄 リアルタイム抽出を実行", type="primary"):
         for _, row in df.iterrows():
             with st.container():
                 st.subheader(row["カード名"])
+                st.caption(f"📌 型番・仕様: {row['詳細情報']}")
+                
                 col1, col2 = st.columns(2)
-                col1.metric("仕入れ額", row["仕入れ値"])
-                col2.metric("純利益 (利益率)", f"{row['見込み純利益']} ({row['純利益率']})")
+                col1.metric("メルカリ仕入れ額", row["メルカリ出品額 (仕入れ)"])
+                col2.metric("海外落札相場", row["海外直近落札相場"])
+                
+                st.metric("見込み純利益 (純利益率)", f"{row['見込み純利益']} ({row['純利益率']})")
+                
                 st.link_button("メルカリで購入画面を開く", row["リンク"])
                 st.divider()
     else:
