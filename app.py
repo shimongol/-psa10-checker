@@ -103,7 +103,7 @@ if st.button("🔄 リアルタイム抽出を実行", type="primary"):
         df = pd.DataFrame(results)
         
         # スマホ用カード型表示
-        for _, row in df.iterrows():ら
+        for _, row in df.iterrows():
             with st.container():
                 st.subheader(row["カード名"])
                 col1, col2 = st.columns(2)
