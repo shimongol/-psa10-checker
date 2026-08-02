@@ -4,3 +4,4 @@ easyocr
 numpy
 requests
 pillow
+pandas
