@@ -10,7 +10,7 @@ import urllib.parse
 import time
 
 # ページ基本設定
-st.set_page_config(page_title="PSA10 画像解析・価格判定ツール", layout="wide")
+st.set_page_config(page_title="PSA10 画像解析・高確率自動抽出ツール", layout="wide")
 
 # ==========================================
 # 1. パスワード認証 (1234) ★最優先で実行
@@ -37,7 +37,7 @@ def check_password():
             
     return False
 
-# ログインしていない場合はここで完全にプログラムを止める（画面を描画させる）
+# ログインしていない場合はここで完全停止
 if not check_password():
     st.stop()
 
@@ -51,15 +51,26 @@ def load_ocr():
 reader = load_ocr()
 
 # ==========================================
-# 3. データ取得処理（ScraperAPI経由）
+# 3. データ取得処理（ScraperAPI経由・JavaScript描画対応）
 # ==========================================
 def fetch_mercari_via_scraperapi(keyword, api_key):
+    """メルカリのBot対策をScraperAPIのJavaScriptレンダリングで回避して取得"""
     target_url = f"https://jp.mercari.com/search?keyword={urllib.parse.quote(keyword)}&status=on_sale"
-    api_url = f"http://api.scraperapi.com?api_key={api_key}&url={urllib.parse.quote(target_url)}&country_code=jp"
+    
+    # render=true (JavaScript動的描画) と country_code=jp を設定
+    api_url = (
+        f"http://api.scraperapi.com?"
+        f"api_key={api_key}&"
+        f"url={urllib.parse.quote(target_url)}&"
+        f"render=true&"
+        f"country_code=jp"
+    )
     
     extracted_items = []
     try:
-        res = requests.get(api_url, timeout=30)
+        # レンダリング待ちのためタイムアウトを60秒に設定
+        res = requests.get(api_url, timeout=60)
+        
         if res.status_code == 200:
             soup = BeautifulSoup(res.text, "html.parser")
             items_raw = soup.find_all("a", href=re.compile(r"/item/m"))
@@ -81,6 +92,13 @@ def fetch_mercari_via_scraperapi(keyword, api_key):
                         "img_url": img_url,
                         "url": href
                     })
+        elif res.status_code == 403:
+            st.error("🔑 API Keyが間違っているか、ScraperAPIの無料利用枠（月5,000回）の上限に達している可能性があります。")
+        else:
+            st.error(f"ScraperAPI通信エラー (ステータスコード: {res.status_code})")
+            
+    except requests.exceptions.Timeout:
+        st.error("⏰ 通信がタイムアウトしました。メルカリの応答が遅れています。もう一度実行ボタンを押してみてください。")
     except Exception as e:
         st.error(f"通信エラーが発生しました: {e}")
         
@@ -163,7 +181,7 @@ def calculate_net_profit(mercari_price, ebay_usd, usd_jpy, ebay_fee, fx_fee, shi
     return round(net_profit), margin
 
 # ==========================================
-# 5. メイン画面（ログイン成功後に表示）
+# 5. メイン画面
 # ==========================================
 st.title("PSA10 画像解析・高確率自動抽出ツール")
 
